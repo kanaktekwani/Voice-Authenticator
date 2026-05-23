@@ -1,5 +1,5 @@
 {
-  "name": "zoomapps-sample-js",
+  "name": "voice-authenticator",
   "version": "1.0.5",
   "type": "module",
   "exports": "./server",
