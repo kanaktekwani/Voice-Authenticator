@@ -13,8 +13,21 @@ app = Flask(__name__)
 CORS(app)
 # Rolling window of the last 3 probabilities
 latest_probs = []
+window_lock = threading.Lock()
 THRESHOLD = 0.4
 server_start_time = time.time()
+
+
+def probability_snapshot():
+    """Copy under the writer's lock so each response uses one complete window."""
+    with window_lock:
+        return latest_probs.copy()
+
+
+def current_status():
+    probs = probability_snapshot()
+    human = len(probs) == 3 and all(p > THRESHOLD for p in probs)
+    return {"status": "human" if human else "uncertain", "probs": probs}
 
 
 def simulate_realtime_probs():
@@ -24,11 +37,12 @@ def simulate_realtime_probs():
     while True:
         try:
             prob = random.random()
-            latest_probs.append(prob)
-            if len(latest_probs) > 3:
-                latest_probs.pop(0)
-            
-            logger.debug(f"Generated prob: {prob:.3f}, window: {[f'{p:.3f}' for p in latest_probs]}")
+            with window_lock:
+                latest_probs.append(prob)
+                if len(latest_probs) > 3:
+                    latest_probs.pop(0)
+
+            logger.debug(f"Generated prob: {prob:.3f}")
             time.sleep(1)
             
         except Exception as e:
@@ -40,21 +54,14 @@ def simulate_realtime_probs():
 def latest_status():
     """One-shot JSON endpoint returning current status & probability window."""
     try:
-        status = (
-            "human"
-            if len(latest_probs) == 3 and all(p > THRESHOLD for p in latest_probs)
-            else "uncertain"
-        )
-        
         response_data = {
-            "status": status, 
-            "probs": latest_probs,
+            **current_status(),
             "speakerUUID": "test-uuid-1234",  # TEMP placeholder
             "timestamp": time.time(),
             "uptime": time.time() - server_start_time
         }
         
-        logger.info(f"📊 Status request: {status}, probs: {[f'{p:.3f}' for p in latest_probs]}")
+        logger.info("📊 Status request: %s, probs: %s", response_data["status"], response_data["probs"])
         return jsonify(response_data)
         
     except Exception as e:
@@ -73,22 +80,15 @@ def stream():
         
         try:
             while True:
-                status = (
-                    "human"
-                    if len(latest_probs) == 3 and all(p > THRESHOLD for p in latest_probs)
-                    else "uncertain"
-                )
-                
                 payload = {
-                    "status": status, 
-                    "probs": latest_probs,
+                    **current_status(),
                     "timestamp": time.time(),
                     "message_count": message_count
                 }
                 
                 data_line = f"data: {json.dumps(payload)}\n\n"
                 
-                logger.debug(f"📡 SSE message {message_count}: {status}")
+                logger.debug("📡 SSE message %d: %s", message_count, payload["status"])
                 yield data_line
                 
                 message_count += 1
@@ -118,11 +118,12 @@ def stream():
 @app.route("/health")
 def health_check():
     """Health check endpoint."""
+    probs = probability_snapshot()
     return jsonify({
         "status": "healthy",
         "uptime": time.time() - server_start_time,
-        "prob_window_size": len(latest_probs),
-        "latest_probs": latest_probs
+        "prob_window_size": len(probs),
+        "latest_probs": probs
     })
 
 
